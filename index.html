@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Binance 实时订单簿 | BTC & ETH（指定价位/假墙识别）</title>
+  <style>
+    body { font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial; margin: 14px; }
+    .top { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+    button, select, input { padding: 8px 10px; font-size: 14px; }
+    button { cursor:pointer; }
+    .small { font-size: 12px; opacity: .82; margin-top:6px; line-height: 1.35; }
+    .grid { display:grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+    .panel { border:1px solid #ddd; border-radius:12px; padding: 10px; }
+    .title { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom: 8px; }
+    .status { font-size: 12px; opacity: .9; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono","Courier New", monospace; }
+    table { width:100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th, td { padding: 6px 8px; border-bottom:1px solid #eee; text-align:right; }
+    th { position: sticky; top: 0; background:#fff; }
+    .split { display:grid; grid-template-columns: 1fr 1fr; gap:10px; }
+    .tools { display:grid; grid-template-columns: 1.2fr .8fr; gap:12px; margin-top:12px; }
+    .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+    .pill { display:inline-block; padding:2px 8px; border:1px solid #ddd; border-radius:999px; font-size:12px; opacity:.85; }
+    .events { max-height: 420px; overflow:auto; }
+    .event { border-bottom:1px solid #eee; padding:8px 6px; }
+    .event b { font-weight: 650; }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <label>市场：
+      <select id="market">
+        <option value="spot" selected>现货 Spot</option>
+        <option value="usdm">合约 USDⓈ-M</option>
+      </select>
+    </label>
+
+    <label>显示档位：
+      <input id="levels" type="number" min="50" max="2000" value="250" />
+    </label>
+
+    <label>聚合(价格步长)：
+      <input id="tick" type="number" step="0.00000001" value="0" />
+    </label>
+
+    <button id="connect">连接/重连</button>
+    <button id="disconnect">断开</button>
+
+    <span class="pill">建议：BTC tick=1，ETH tick=0.1；合约盘口更厚</span>
+  </div>
+
+  <div class="small">
+    订单簿为 L2 聚合（按价位汇总数量）。新增：<b>指定价位观察</b> + <b>假墙识别</b>。<br/>
+    如果某些网络环境 WebSocket 被拦，会显示断连/错误（换网络或全局代理通常能解决）。
+  </div>
+
+  <div class="grid">
+    <div class="panel">
+      <div class="title">
+        <div><b>BTCUSDT</b> <span class="mono small" id="btcHint"></span></div>
+        <div class="status" id="btcStatus">未连接</div>
+      </div>
+      <div class="split">
+        <div>
+          <div class="small">Asks（低→高）</div>
+          <table><thead><tr><th>价格</th><th>数量</th><th>累计</th></tr></thead><tbody id="btcAsks"></tbody></table>
+        </div>
+        <div>
+          <div class="small">Bids（高→低）</div>
+          <table><thead><tr><th>价格</th><th>数量</th><th>累计</th></tr></thead><tbody id="btcBids"></tbody></table>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="title">
+        <div><b>ETHUSDT</b> <span class="mono small" id="ethHint"></span></div>
+        <div class="status" id="ethStatus">未连接</div>
+      </div>
+      <div class="split">
+        <div>
+          <div class="small">Asks（低→高）</div>
+          <table><thead><tr><th>价格</th><th>数量</th><th>累计</th></tr></thead><tbody id="ethAsks"></tbody></table>
+        </div>
+        <div>
+          <div class="small">Bids（高→低）</div>
+          <table><thead><tr><th>价格</th><th>数量</th><th>累计</th></tr></thead><tbody id="ethBids"></tbody></table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="tools">
+    <div class="panel">
+      <div class="title">
+        <div><b>指定价位观察</b> <span class="pill">只看你指定的价格区间</span></div>
+        <div class="status" id="watchStatus">等待数据</div>
+      </div>
+
+      <div class="row">
+        <label>币种：
+          <select id="watchSymbol">
+            <option value="BTCUSDT" selected>BTCUSDT</option>
+            <option value="ETHUSDT">ETHUSDT</option>
+          </select>
+        </label>
+
+        <label>目标价：
+          <input id="watchPrice" type="number" step="0.01" placeholder="例如 BTC 43000" />
+        </label>
+
+        <label>范围(±)：
+          <input id="watchRange" type="number" step="0.01" value="200" />
+        </label>
+
+        <button id="applyWatch">应用</button>
+      </div>
+
+      <div class="split" style="margin-top:10px;">
+        <div>
+          <div class="small">观察区 Asks</div>
+          <table><thead><tr><th>价格</th><th>数量</th></tr></thead><tbody id="watchAsks"></tbody></table>
+        </div>
+        <div>
+          <div class="small">观察区 Bids</div>
+          <table><thead><tr><th>价格</th><th>数量</th></tr></thead><tbody id="watchBids"></tbody></table>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="title">
+        <div><b>假墙识别</b> <span class="pill">大墙短时间出现又消失</span></div>
+        <div class="status" id="fakeStatus">等待数据</div>
+      </div>
+
+      <div class="row">
+        <label>BTC 阈值：
+          <input id="btcWall" type="number" step="0.01" value="50" />
+        </label>
+        <label>ETH 阈值：
+          <input id="ethWall" type="number" step="0.01" value="800" />
+        </label>
+        <label>判定秒数：
+          <input id="vanishSec" type="number" step="1" value="6" />
+        </label>
+        <button id="clearEvents">清空事件</button>
+      </div>
+
+      <div class="small">
+        规则：某价位数量从“小于阈值”跃升到“≥阈值”记为<b>墙出现</b>；若在 N 秒内数量快速跌到很小/消失，记为<b>疑似假墙</b>。
+      </div>
+
+      <div class="events" id="events"></div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+
+  function endpoints(market) {
+    if (market === "usdm") return { rest: "https://fapi.binance.com/fapi/v1/depth", wsBase: "wss://fstream.binance.com/ws" };
+    return { rest: "https://api.binance.com/api/v3/depth", wsBase: "wss://stream.binance.com:9443/ws" };
+  }
+
+  function decimalsFromTick(tick) {
+    const s = String(tick);
+    if (!s.includes(".")) return 0;
+    return s.split(".")[1].replace(/0+$/, "").length;
+  }
+
+  function roundToTick(price, tick) {
+    if (!tick || tick <= 0) return String(price);
+    const p = Number(price), t = Number(tick);
+    const rounded = Math.round(p / t) * t;
+    return (Math.round(rounded / t) * t).toFixed(decimalsFromTick(t));
+  }
+
+  function setStatus(elId, text) { $(elId).textContent = text; }
+
+  function sortEntries(map, desc=false) {
+    const arr = Array.from(map.entries()).map(([p, q]) => [Number(p), p, q]);
+    arr.sort((a,b) => desc ? (b[0]-a[0]) : (a[0]-b[0]));
+    return arr.map(x => [x[1], x[2]]);
+  }
+
+  function renderBook(asksMap, bidsMap, asksId, bidsId, levels) {
+    const asksRows = sortEntries(asksMap, false).slice(0, levels);
+    const bidsRows = sortEntries(bidsMap, true).slice(0, levels);
+
+    let cum = 0;
+    $(asksId).innerHTML = asksRows.map(([p,q]) => {
+      cum += q;
+      return `<tr><td class="mono">${p}</td><td>${q.toFixed(6)}</td><td>${cum.toFixed(6)}</td></tr>`;
+    }).join("");
+
+    cum = 0;
+    $(bidsId).innerHTML = bidsRows.map(([p,q]) => {
+      cum += q;
+      return `<tr><td class="mono">${p}</td><td>${q.toFixed(6)}</td><td>${cum.toFixed(6)}</td></tr>`;
+    }).join("");
+  }
+
+  // ---- 假墙识别 ----
+  const fakeWallState = {
+    BTCUSDT: { starts: new Map() },
+    ETHUSDT: { starts: new Map() }
+  };
+
+  function addEvent(symbol, side, price, fromQty, toQty, note) {
+    const ts = new Date();
+    const line = document.createElement("div");
+    line.className = "event";
+    line.innerHTML = `
+      <div><b>${symbol}</b> ${side} <span class="mono">${price}</span> — ${note}</div>
+      <div class="small mono">${ts.toLocaleTimeString()} | qty ${fromQty.toFixed(4)} → ${toQty.toFixed(4)}</div>
+    `;
+    const box = $("events");
+    box.prepend(line);
+    while (box.children.length > 80) box.removeChild(box.lastChild);
+  }
+
+  function wallThreshold(symbol) {
+    return symbol === "BTCUSDT" ? Number($("btcWall").value || 50) : Number($("ethWall").value || 800);
+  }
+
+  function detectFakeWalls(symbol, side, priceStr, prevQty, newQty) {
+    const th = wallThreshold(symbol);
+    const vanishSec = Math.max(1, Number($("vanishSec").value || 6));
+    const now = Date.now();
+    const starts = fakeWallState[symbol].starts;
+
+    const wasBig = prevQty >= th;
+    const isBig  = newQty >= th;
+
+    if (!wasBig && isBig) {
+      starts.set(priceStr, { t: now, qty: newQty, side });
+      addEvent(symbol, side, priceStr, prevQty, newQty, `墙出现（≥阈值 ${th}）`);
+      setStatus("fakeStatus", "检测中…");
+      return;
+    }
+
+    const start = starts.get(priceStr);
+    if (start) {
+      const dt = (now - start.t) / 1000;
+      const vanished = newQty <= Math.max(0.0000001, th * 0.2);
+
+      if (vanished && dt <= vanishSec) {
+        addEvent(symbol, side, priceStr, prevQty, newQty, `疑似假墙（${dt.toFixed(1)}s 内撤掉）`);
+        starts.delete(priceStr);
+        setStatus("fakeStatus", "发现疑似假墙");
+      } else if (dt > vanishSec) {
+        starts.delete(priceStr);
+      }
+    }
+  }
+
+  // ---- 指定价位观察 ----
+  const watch = { symbol: "BTCUSDT", price: null, range: 200 };
+
+  function renderWatch(orderbooks) {
+    const ob = orderbooks[watch.symbol];
+    if (!ob || watch.price == null) {
+      setStatus("watchStatus", "请输入目标价并应用");
+      $("watchAsks").innerHTML = "";
+      $("watchBids").innerHTML = "";
+      return;
+    }
+    const center = Number(watch.price);
+    const range = Number(watch.range);
+    const low = center - range;
+    const high = center + range;
+
+    const asks = sortEntries(ob.asks, false).filter(([pStr, q]) => {
+      const p = Number(pStr);
+      return p >= low && p <= high && q > 0;
+    });
+
+    const bids = sortEntries(ob.bids, true).filter(([pStr, q]) => {
+      const p = Number(pStr);
+      return p >= low && p <= high && q > 0;
+    });
+
+    $("watchAsks").innerHTML = asks.slice(0, 500).map(([p,q]) =>
+      `<tr><td class="mono">${p}</td><td>${q.toFixed(6)}</td></tr>`
+    ).join("");
+
+    $("watchBids").innerHTML = bids.slice(0, 500).map(([p,q]) =>
+      `<tr><td class="mono">${p}</td><td>${q.toFixed(6)}</td></tr>`
+    ).join("");
+
+    setStatus("watchStatus", `观察 ${watch.symbol}：${low} ~ ${high}`);
+  }
+
+  // ---- 订单簿管理 ----
+  const orderbooks = {
+    BTCUSDT: { asks: new Map(), bids: new Map(), lastUpdateId: null, ws: null },
+    ETHUSDT: { asks: new Map(), bids: new Map(), lastUpdateId: null, ws: null }
+  };
+
+  function applyUpdates(symbol, updates, isBids, tick) {
+    const ob = orderbooks[symbol];
+    const map = isBids ? ob.bids : ob.asks;
+
+    for (const [pRaw, qRaw] of updates) {
+      const p = tick > 0 ? roundToTick(pRaw, tick) : String(pRaw);
+      const prev = map.has(p) ? map.get(p) : 0;
+      const q = Number(qRaw);
+
+      if (!q || q === 0) map.delete(p);
+      else map.set(p, q);
+
+      const newQty = (!q || q === 0) ? 0 : q;
+      detectFakeWalls(symbol, isBids ? "BID" : "ASK", p, prev, newQty);
+    }
+  }
+
+  async function startSymbol(symbol) {
+    const market = $("market").value;
+    const { rest, wsBase } = endpoints(market);
+    const tick = Number($("tick").value || 0);
+
+    const ob = orderbooks[symbol];
+    ob.asks.clear(); ob.bids.clear();
+    ob.lastUpdateId = null;
+
+    const statusId = symbol === "BTCUSDT" ? "btcStatus" : "ethStatus";
+    setStatus(statusId, "拉取快照…");
+
+    const snapUrl = `${rest}?symbol=${symbol}&limit=1000`;
+    const snapRes = await fetch(snapUrl);
+    if (!snapRes.ok) throw new Error(`${symbol} 快照失败：${snapRes.status}`);
+    const snap = await snapRes.json();
+    ob.lastUpdateId = snap.lastUpdateId;
+
+    for (const [pRaw, qRaw] of snap.bids) {
+      const p = tick > 0 ? roundToTick(pRaw, tick) : String(pRaw);
+      const q = Number(qRaw);
+      if (q > 0) ob.bids.set(p, q);
+    }
+    for (const [pRaw, qRaw] of snap.asks) {
+      const p = tick > 0 ? roundToTick(pRaw, tick) : String(pRaw);
+      const q = Number(qRaw);
+      if (q > 0) ob.asks.set(p, q);
+    }
+
+    const stream = `${symbol.toLowerCase()}@depth@100ms`;
+    ob.ws = new WebSocket(`${wsBase}/${stream}`);
+
+    ob.ws.onopen = () => setStatus(statusId, "已连接（100ms）");
+    ob.ws.onerror = () => setStatus(statusId, "连接错误（网络/代理拦截？）");
+    ob.ws.onclose = () => setStatus(statusId, "已断开");
+
+    ob.ws.onmessage = (evt) => {
+      const msg = JSON.parse(evt.data);
+      if (ob.lastUpdateId == null) return;
+
+      const U = msg.U, u = msg.u;
+      if (u <= ob.lastUpdateId) return;
+
+      if (U > ob.lastUpdateId + 1) {
+        setStatus(statusId, "检测缺包：请点 连接/重连");
+        try { ob.ws.close(); } catch {}
+        return;
+      }
+
+      applyUpdates(symbol, msg.b || [], true, tick);
+      applyUpdates(symbol, msg.a || [], false, tick);
+      ob.lastUpdateId = u;
+
+      const levels = Math.max(50, Math.min(2000, Number($("levels").value || 250)));
+      if (symbol === "BTCUSDT") renderBook(ob.asks, ob.bids, "btcAsks", "btcBids", levels);
+      else renderBook(ob.asks, ob.bids, "ethAsks", "ethBids", levels);
+
+      renderWatch(orderbooks);
+    };
+  }
+
+  function stopAll() {
+    for (const sym of ["BTCUSDT","ETHUSDT"]) {
+      const ob = orderbooks[sym];
+      if (ob.ws) { try { ob.ws.close(); } catch {} }
+      ob.ws = null;
+      ob.lastUpdateId = null;
+      ob.asks.clear(); ob.bids.clear();
+    }
+  }
+
+  async function connectBoth() {
+    stopAll();
+    const market = $("market").value;
+    $("btcHint").textContent = market === "usdm" ? "(USDM 合约)" : "(现货)";
+    $("ethHint").textContent = market === "usdm" ? "(USDM 合约)" : "(现货)";
+    setStatus("fakeStatus", "等待数据");
+    setStatus("watchStatus", "等待数据");
+
+    try { await startSymbol("BTCUSDT"); } catch (e) { setStatus("btcStatus", String(e.message || e)); }
+    try { await startSymbol("ETHUSDT"); } catch (e) { setStatus("ethStatus", String(e.message || e)); }
+  }
+
+  $("connect").onclick = () => connectBoth();
+  $("disconnect").onclick = () => { stopAll(); setStatus("btcStatus","已断开"); setStatus("ethStatus","已断开"); };
+
+  $("applyWatch").onclick = () => {
+    watch.symbol = $("watchSymbol").value;
+    watch.price = $("watchPrice").value ? Number($("watchPrice").value) : null;
+    watch.range = Number($("watchRange").value || 200);
+    renderWatch(orderbooks);
+  };
+
+  $("clearEvents").onclick = () => {
+    $("events").innerHTML = "";
+    fakeWallState.BTCUSDT.starts.clear();
+    fakeWallState.ETHUSDT.starts.clear();
+    setStatus("fakeStatus", "已清空");
+  };
+})();
+</script>
+</body>
+</html>
